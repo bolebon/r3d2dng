@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2
+
+- Anamorphic desqueeze: `--desqueeze F` stretches the still horizontally by the lens's squeeze
+  factor (1.25, 1.3, 1.33, 1.5, 1.6, 1.65, 1.8, 2, or any value from 1 to 4), or `auto` to use
+  the factor recorded in the clip.
+- `--desqueeze-mode tag` stores the pixels as shot and records the stretch in the DNG's
+  `DefaultScale` tag instead of resampling.
+- The app has a **Desqueeze** menu with the standard factors; the preview and the export follow it.
+- `--info` shows a clip's recorded squeeze factor, and `--info --json` has a `pixelAspect` key.
+
 ## 1.1
 
 - New Mac app, **R3D to DNG**: open or drop a clip, scrub to a frame, adjust white balance, tint

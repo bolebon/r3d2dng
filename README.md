@@ -26,6 +26,7 @@ a properly described DNG.
 - [Using the command-line tool](#using-the-command-line-tool)
 - [How it works, in short](#how-it-works-in-short)
 - [Working with the DNGs](#working-with-the-dngs)
+- [Anamorphic footage](#anamorphic-footage)
 - [Troubleshooting](#troubleshooting)
 - [What has and has not been tested](#what-has-and-has-not-been-tested)
 - [Project layout](#project-layout)
@@ -41,6 +42,8 @@ a properly described DNG.
 - **The clip's full highlight range.** The brightest value in the frame becomes the DNG white level
   and `BaselineExposure` records the scale, so the frame opens at its as-shot brightness with all
   the headroom still there for the Exposure and Highlights sliders.
+- **Anamorphic desqueeze** for the standard squeeze factors (1.25×, 1.3×, 1.33×, 1.5×, 1.6×,
+  1.65×, 1.8×, 2×), so stills from anamorphic lenses come out with their true proportions.
 - **Lossless compression** (lossless JPEG, the compression DNG uses for raw data). A 6048 × 3402
   frame is about 80 MB, or about 125 MB with `--uncompressed`.
 - **Colour description** (`ColorMatrix1`, `ForwardMatrix1`, D65 calibration illuminant) so raw
@@ -111,6 +114,7 @@ so build it on each Mac you want to use it on rather than copying the built app 
    move ten frames). The timecode of the current frame is shown next to the frame number.
 3. **Adjust if you want.** White balance, Tint and ISO start at the values recorded in the clip.
    The preview follows your changes. **As Shot** puts them back.
+   For an anamorphic lens, choose its squeeze factor under **Desqueeze**.
 4. **Export DNG…** (⌘E) saves the frame on screen at full resolution with those settings, then
    offers **Show in Finder**.
 
@@ -129,6 +133,7 @@ More detail: [docs/APP.md](docs/APP.md).
 ./r3d2dng clip.R3D -f 120 -o ~/Pictures/stills        # into a folder
 ./r3d2dng clip.R3D -f 120 -o ~/Pictures/hero.dng      # to a specific file
 ./r3d2dng clip.R3D -f 120 --kelvin 5600 --iso 800     # different white balance and ISO
+./r3d2dng clip.R3D -f 120 --desqueeze 2               # 2x anamorphic lens
 ```
 
 Frames are numbered from 0. Existing files are not overwritten unless you add `--force`.
@@ -143,6 +148,8 @@ Frames are numbered from 0. Existing files are not overwritten unless you add `-
 | `--kelvin K`, `--tint T` | Develop with a different white balance than the one recorded in the clip |
 | `--iso N` | Different ISO. Only changes the default brightness; the stored image data is identical |
 | `--chroma-nr` | Let REDline apply its chroma noise reduction (off by default) |
+| `--desqueeze F` | Anamorphic squeeze factor: `1.25`, `1.3`, `1.33`, `1.5`, `1.6`, `1.65`, `1.8`, `2` (any value from 1 to 4), or `auto` to use the one recorded in the clip |
+| `--desqueeze-mode M` | `resample` (default) stretches the stored pixels; `tag` stores them as shot and records the stretch for the raw converter |
 | `--info` | Print clip information and exit. Add `--json` for machine-readable output |
 | `--preview FILE` | Write a quick display-ready TIFF of one frame instead of a DNG |
 | `--preview-res R` | Preview size: `half`, `quarter` (default) or `eighth` |
@@ -184,6 +191,26 @@ The full story, with the reasoning behind each choice:
   not the plain camera name (for example `NIKON ZR R3D (REDWideGamutRGB)`), so a converter does
   not apply a profile meant for that camera's native stills to data that is in REDWideGamutRGB.
 
+## Anamorphic footage
+
+An anamorphic lens squeezes the picture horizontally onto the sensor. Give the lens's squeeze
+factor with `--desqueeze` (or the app's **Desqueeze** menu) and the still is stretched back to its
+true proportions. A 6048 × 3402 frame from a 2× lens becomes 12096 × 3402.
+
+There are two ways to do it:
+
+| Mode | What is stored | Shown correctly by |
+| --- | --- | --- |
+| `resample` (default; what the app does) | Pixels stretched horizontally with a cubic filter, in linear light. The height is untouched. The file grows with the factor | Everything |
+| `tag` | Pixels exactly as shot, plus the DNG `DefaultScale` tag telling the raw converter to stretch them | Converters that apply `DefaultScale`. The macOS RAW engine (Preview, Quick Look, Photos) does not: it shows the image squeezed |
+
+`tag` is the purist's choice, since no pixel is interpolated and the file stays small, but only use
+it if you know your raw converter honours the tag.
+
+`--desqueeze auto` uses the pixel aspect ratio recorded in the clip, which RED cameras set in
+their anamorphic modes. Clips that record none (the Nikon ZR does not) are left alone, so give the
+factor explicitly for those.
+
 ## Troubleshooting
 
 | Problem | What to do |
@@ -194,6 +221,7 @@ The full story, with the reasoning behind each choice:
 | The DNG looks very bright or blown out | The clip was exposed brightly for its ISO. Lower Exposure in the raw converter, or export at a lower `--iso`. No data is lost either way. |
 | The DNG looks blue or orange | The clip's recorded white balance does not match the light. Set `--kelvin` (or the app's White balance slider), or correct it in the raw converter. |
 | `… already exists` | Add `--force`, or choose another name or folder. |
+| A desqueezed DNG still looks squeezed | It was exported with `--desqueeze-mode tag` and the program showing it ignores the tag. Export again without that option. |
 | `ffmpeg` cannot open the DNG | Expected. ffmpeg does not implement lossless-JPEG tiles for non-Bayer DNGs. Export with `--uncompressed` if you need ffmpeg to read it. |
 | macOS will not open the app | The app is not notarised. Build it on the Mac you use it on. |
 
@@ -207,6 +235,9 @@ Tested, on Apple silicon with macOS 26.4, REDCINE-X PRO 65.2.1 (R3D SDK 9.2.1):
   comparing with the uncompressed export (see [tools/verify_dng.py](tools/verify_dng.py)).
 - Reading and rendering the DNGs with the macOS RAW engine (Preview, Quick Look, `sips`).
 - The app: opening clips, scrubbing, the controls, and exporting.
+- Desqueeze, by applying it to ordinary (spherical) clips: the stretched pixel data against an
+  independent implementation of the filter, the result in the macOS RAW engine, and the app's
+  preview and export.
 
 Not tested:
 
@@ -215,7 +246,10 @@ Not tested:
 - Adobe Lightroom, Camera Raw, Capture One and other third-party raw converters. The file follows
   the DNG specification and uses the same structure Adobe's own linear DNGs use, but it has not
   been opened in them.
-- HDRx clips, anamorphic clips, clips with frame guides, and multi-segment clips.
+- Footage actually shot with an anamorphic lens, and `--desqueeze auto` on a clip that records
+  its squeeze factor. No such clip was available.
+- Whether third-party raw converters apply the `DefaultScale` tag written by `--desqueeze-mode tag`.
+- HDRx clips, clips with frame guides, and multi-segment clips.
 
 Speed on that machine: about 1.1 s for a full-resolution export, about 0.4 s for a preview.
 

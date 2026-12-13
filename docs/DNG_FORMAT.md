@@ -28,11 +28,11 @@ directory, padded to even offsets.
 | Tag | Name | Type | Value |
 | --- | --- | --- | --- |
 | 254 | NewSubFileType | LONG | 1 (reduced-resolution image) |
-| 256, 257 | ImageWidth, ImageLength | LONG | Preview size; the long edge is about 1024 pixels |
+| 256, 257 | ImageWidth, ImageLength | LONG | Preview size; the long edge is about 1024 pixels. Always shown desqueezed when `--desqueeze` is used |
 | 258 | BitsPerSample | SHORT × 3 | 8, 8, 8 |
 | 259 | Compression | SHORT | 1 (none) |
 | 262 | PhotometricInterpretation | SHORT | 2 (RGB) |
-| 270 | ImageDescription | ASCII | For example `A001_C002.R3D frame 100, TC 00:00:21:08, ISO 800, WB 5600K` |
+| 270 | ImageDescription | ASCII | For example `A001_C002.R3D frame 100, TC 00:00:21:08, ISO 800, WB 5600K`. With desqueeze, `, anamorphic 2x desqueezed` or `, anamorphic 2x (not desqueezed)` is added |
 | 271 | Make | ASCII | `NIKON` if the camera model starts with "NIKON", otherwise `RED` |
 | 272 | Model | ASCII | The clip's camera model, for example `NIKON ZR` |
 | 273, 278, 279 | StripOffsets, RowsPerStrip, StripByteCounts | LONG | One strip holding the whole preview |
@@ -122,7 +122,7 @@ time zone is recorded.
 | Tag | Name | Type | Value |
 | --- | --- | --- | --- |
 | 254 | NewSubFileType | LONG | 0 (main image) |
-| 256, 257 | ImageWidth, ImageLength | LONG | Full clip resolution |
+| 256, 257 | ImageWidth, ImageLength | LONG | Full clip resolution. With `--desqueeze F` in resample mode the width is `round(width × F)` |
 | 258 | BitsPerSample | SHORT × 3 | 16, 16, 16 |
 | 259 | Compression | SHORT | 7 (lossless JPEG), or 1 with `--uncompressed` |
 | 262 | PhotometricInterpretation | SHORT | 34892 (LinearRaw) |
@@ -133,12 +133,24 @@ time zone is recorded.
 | 273, 278, 279 | StripOffsets, RowsPerStrip, StripByteCounts | LONG | One strip holding the whole image (uncompressed files) |
 | 50714 | BlackLevel | LONG × 3 | 0, 0, 0 |
 | 50717 | WhiteLevel | LONG × 3 | 65535, 65535, 65535 |
-| 50718 | DefaultScale | RATIONAL × 2 | 1, 1 |
+| 50718 | DefaultScale | RATIONAL × 2 | 1, 1. With `--desqueeze F --desqueeze-mode tag`: F, 1 (horizontal, vertical; denominator 10000) |
 | 50719 | DefaultCropOrigin | LONG × 2 | 0, 0 |
 | 50720 | DefaultCropSize | LONG × 2 | Full width and height |
 | 50829 | ActiveArea | LONG × 4 | 0, 0, height, width |
 
 The image is not cropped: every pixel REDline returns is stored and shown.
+
+### Anamorphic footage
+
+| | Resample mode (default) | Tag mode |
+| --- | --- | --- |
+| Stored width | `round(width × F)` | As shot |
+| Pixel data | Stretched horizontally with a Catmull-Rom cubic | As shot |
+| DefaultScale | 1, 1 | F, 1 |
+| DefaultCropSize, ActiveArea | The stored (stretched) size | The stored (as-shot) size |
+
+`DefaultCropSize` is given in stored pixels, before `DefaultScale` is applied, as the DNG
+specification defines it.
 
 ## The pixel data
 
@@ -182,6 +194,8 @@ Notes for decoder writers:
   JPG-compressed tiled non-bayer-encoded images is not implemented", which is a limitation of
   ffmpeg, not a fault in the files. Its stand-alone lossless-JPEG decoder decodes the individual
   tiles correctly, which is how [`tools/verify_dng.py`](../tools/verify_dng.py) checks them.
+- **`DefaultScale`** (tag-mode desqueeze): ignored by the macOS RAW engine, which shows the pixels
+  as stored. Tested. Not tested elsewhere.
 - **Adobe and other raw converters**: not tested. The structure matches the linear DNGs written by
   Adobe's DNG Converter (LinearRaw, three 16-bit samples, lossless-JPEG tiles, preview in IFD0).
   If a program has trouble with the compressed files, try `--uncompressed`.

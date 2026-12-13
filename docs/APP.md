@@ -1,7 +1,7 @@
 # The Mac app
 
 **R3D to DNG** is a small window around the `r3d2dng` tool: a viewer, a frame scrubber, three
-development controls and an Export button.
+development controls, a desqueeze menu for anamorphic lenses and an Export button.
 
 - [Using it](#using-it)
 - [What the preview is, and is not](#what-the-preview-is-and-is-not)
@@ -51,6 +51,23 @@ They start at the clip's recorded values. If a clip was shot with a white balanc
 match the light, or exposed brightly for its ISO, the first preview shows exactly that; adjust
 here, or leave it and correct the DNG in your raw converter.
 
+### Anamorphic lenses
+
+| Control | Choices | Effect on the exported DNG |
+| --- | --- | --- |
+| Desqueeze | Off, 1.25×, 1.3×, 1.33×, 1.5×, 1.6×, 1.65×, 1.8×, 2× | The image is stretched horizontally by that factor, in the preview and in the export |
+
+Choose the squeeze factor of the lens the clip was shot with. The preview shows the result at
+once, so a wrong factor is easy to spot: circles look like ovals.
+
+Desqueeze describes the lens, not the development, so **As Shot** does not reset it and it stays
+selected when you open the next clip. It returns to Off when the app is restarted. If a clip
+records its own squeeze factor, as RED cameras do in their anamorphic modes, that factor is
+selected when the clip is opened.
+
+The app always stretches the stored pixels (the tool's `resample` mode), so the DNG looks right in
+every program. For the tag-only alternative, use the command-line tool.
+
 ### Exporting
 
 **Export DNG…** (⌘E, also in the File menu) saves the frame on screen at full resolution with the
@@ -81,6 +98,8 @@ next to the app's own executable inside the bundle:
 | A clip is opened | `r3d2dng <clip> --info --json` |
 | A preview is needed | `r3d2dng <clip> --frame N --preview <temporary file> --preview-res half\|quarter --iso … --kelvin … --tint …` |
 | Export | `r3d2dng <clip> --frame N -o <file> --force --quiet --iso … --kelvin … --tint …` |
+
+When a desqueeze factor is selected, `--desqueeze F` is added to the last two.
 
 `--force` is passed on export because the save dialog has already asked about replacing an
 existing file.

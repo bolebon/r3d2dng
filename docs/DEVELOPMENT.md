@@ -33,7 +33,7 @@ app uses only SwiftUI and AppKit.
 | TIFF reader | `readTiff16`: just enough TIFF to read REDline's 16-bit RGB output, either byte order, strips of any size |
 | Lossless JPEG | `buildHuffTable`, `BitWriter`, `encodeLosslessJpegTile` |
 | TIFF / DNG writer | `Ifd`: collects tags, sorts them, serialises a directory at a given file offset |
-| Frame export | `Options`, `decodeFrame` (the REDline command line), `renderDisplay` (previews), `writeDng`, `writePreview` |
+| Frame export | `Options`, `decodeFrame` (the REDline command line), `renderDisplay` (previews), `stretchRawX` and `stretchX` (desqueeze), `writeDng`, `writePreview` |
 | Command line | `printInfoJson`, `usage`, frame-list and timecode parsing, `main` |
 
 [`app/R3DtoDNG.swift`](../app/R3DtoDNG.swift) is described in [APP.md](APP.md#how-it-is-built).
@@ -88,6 +88,15 @@ Export the same frame before and after the change with `--uncompressed` and comp
 They should be byte-identical unless the change was meant to alter the data. (The compressed files
 are deterministic as well.)
 
+### Desqueeze
+
+Export one frame uncompressed without `--desqueeze` and again with it. The stretched file should
+be `round(width × F)` wide, and each of its samples should equal the Catmull-Rom formula in
+[HOW_IT_WORKS.md](HOW_IT_WORKS.md#anamorphic-desqueeze) applied to the first file's row, to within
+1 (the tool computes it in single precision). `tools/verify_dng.py` works on desqueezed files as
+well. With `--desqueeze-mode tag` the pixel data should be byte-identical to the export without
+desqueeze.
+
 ### Error handling
 
 Worth trying by hand after touching `main`: a frame beyond the end, a timecode outside the clip, an
@@ -134,6 +143,11 @@ camera and ISO, needs a table of clip points that REDline does not provide.
 - **Other cameras.** Only Nikon ZR clips have been tested. RED-camera clips, HDRx and
   multi-segment clips are untested.
 - **Other raw converters.** Only the macOS RAW engine has been tested.
+- **Anamorphic clips.** Desqueeze has been tested by stretching spherical footage. `--desqueeze
+  auto` relies on REDline's `Pixel Aspect Ratio` metadata field and has not been run on a clip
+  where that field is not 1.
+- **Desqueeze by reducing height.** Stretching the width keeps every recorded row but makes large
+  files. Squashing the height by 1/F instead would give smaller stills; it is not offered.
 - **Frame-range check in fast previews.** `--preview` with explicit ISO, Kelvin and tint skips
   metadata and therefore cannot reject a frame number beyond the end of the clip.
 - **Speed.** Most of the export time is REDline's decode. Exporting many frames launches REDline

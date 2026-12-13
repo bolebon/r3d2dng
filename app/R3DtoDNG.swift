@@ -25,6 +25,7 @@ struct ClipInfo: Decodable {
     let iso: Double
     let kelvin: Double
     let tint: Double
+    let pixelAspect: Double?   // anamorphic squeeze recorded in the clip, 1 for spherical
     let timecodes: [String]
 }
 
@@ -85,6 +86,7 @@ struct Develop: Hashable {
 private struct PreviewKey: Hashable {
     var frame: Int
     var develop: Develop
+    var desqueeze: Double
     var half: Bool   // half-resolution (sharp) rather than quarter-resolution (fast)
 }
 
@@ -111,6 +113,14 @@ final class AppModel: ObservableObject {
 
     @Published var frame = 0 { didSet { if frame != oldValue { settingsChanged() } } }
     @Published var develop = Develop(iso: 800, kelvin: 5600, tint: 0) { didSet { if develop != oldValue { settingsChanged() } } }
+
+    /// Anamorphic squeeze factor of the lens; 1 means no desqueeze. It is a property of the lens,
+    /// not of the development, so "As Shot" leaves it alone and it carries over to the next clip.
+    @Published var desqueeze = 1.0 { didSet { if desqueeze != oldValue { settingsChanged() } } }
+
+    private var desqueezeArguments: [String] {
+        desqueeze > 1 ? ["--desqueeze", String(format: "%g", desqueeze)] : []
+    }
 
     /// True while a slider is being dragged: previews are rendered smaller and faster, and a sharp
     /// one follows as soon as the slider is released.
@@ -169,6 +179,7 @@ final class AppModel: ObservableObject {
                              kelvin: info.kelvin > 0 ? Int(info.kelvin.rounded()) : 5600,
                              tint: info.tint)
             develop = asShot
+            if let recorded = info.pixelAspect, recorded > 1, recorded <= 4 { desqueeze = recorded }
             frame = 0
             requestPreview()
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
@@ -185,7 +196,7 @@ final class AppModel: ObservableObject {
     }
 
     private var wantedKey: PreviewKey? {
-        info == nil ? nil : PreviewKey(frame: frame, develop: develop, half: !isScrubbing)
+        info == nil ? nil : PreviewKey(frame: frame, develop: develop, desqueeze: desqueeze, half: !isScrubbing)
     }
 
     /// Renders whatever is currently wanted, one preview at a time. Requests made while a render is
@@ -209,7 +220,7 @@ final class AppModel: ObservableObject {
 
     private func render(_ key: PreviewKey, clip: URL) async -> (NSImage?, String?) {
         func cacheKey(half: Bool) -> NSString {
-            "\(key.frame)|\(key.develop.iso)|\(key.develop.kelvin)|\(key.develop.tint)|\(half)" as NSString
+            "\(key.frame)|\(key.develop.iso)|\(key.develop.kelvin)|\(key.develop.tint)|\(key.desqueeze)|\(half)" as NSString
         }
         if let hit = cache.object(forKey: cacheKey(half: true)) ?? cache.object(forKey: cacheKey(half: key.half)) {
             return (hit, nil)
@@ -217,7 +228,8 @@ final class AppModel: ObservableObject {
         let file = scratch.appendingPathComponent("\(UUID().uuidString).tif")
         defer { try? FileManager.default.removeItem(at: file) }
         let result = await Tool.run([clip.path, "--frame", "\(key.frame)", "--preview", file.path,
-                                     "--preview-res", key.half ? "half" : "quarter"] + key.develop.arguments)
+                                     "--preview-res", key.half ? "half" : "quarter"] + key.develop.arguments
+                                    + (key.desqueeze > 1 ? ["--desqueeze", String(format: "%g", key.desqueeze)] : []))
         guard result.status == 0, let data = try? Data(contentsOf: file), let image = NSImage(data: data) else {
             return (nil, result.message.isEmpty ? "This frame could not be decoded." : result.message)
         }
@@ -238,6 +250,7 @@ final class AppModel: ObservableObject {
         guard let clipURL, info != nil, !isExporting else { return }
         let frame = self.frame
         let develop = self.develop
+        let desqueezeArguments = self.desqueezeArguments
 
         let panel = NSSavePanel()
         panel.title = "Export Frame as DNG"
@@ -253,7 +266,7 @@ final class AppModel: ObservableObject {
             self.status = .working("Exporting frame \(frame)…")
             Task {
                 // The save panel has already asked about replacing an existing file.
-                let result = await Tool.run([clipURL.path, "--frame", "\(frame)", "-o", destination.path, "--force", "--quiet"] + develop.arguments)
+                let result = await Tool.run([clipURL.path, "--frame", "\(frame)", "-o", destination.path, "--force", "--quiet"] + develop.arguments + desqueezeArguments)
                 self.isExporting = false
                 self.status = result.status == 0 ? .exported(destination) : .failed(result.message.isEmpty ? "The export failed." : result.message)
             }
@@ -281,7 +294,7 @@ struct ContentView: View {
                 ControlsView()
             }
         }
-        .frame(minWidth: 820, minHeight: 560)
+        .frame(minWidth: 1000, minHeight: 560)
         .navigationTitle(model.clipURL?.lastPathComponent ?? "R3D to DNG")
         .overlay {
             if dropTargeted {
@@ -459,10 +472,25 @@ struct ControlsView: View {
             .frame(width: 130)
             .padding(.leading, 8)
 
+            Picker("Desqueeze", selection: $model.desqueeze) {
+                ForEach(squeezeChoices, id: \.self) { factor in
+                    Text(verbatim: factor == 1 ? "Off" : String(format: "%g×", factor)).tag(factor)
+                }
+            }
+            .frame(width: 168)
+            .padding(.leading, 8)
+            .help("For anamorphic lenses: stretch the image horizontally by the lens's squeeze factor")
+
             Button("As Shot") { model.develop = model.asShot }
                 .disabled(model.develop == model.asShot)
                 .help("Back to the white balance and ISO recorded in the clip")
         }
+    }
+
+    private static let squeezeFactors: [Double] = [1, 1.25, 1.3, 1.33, 1.5, 1.6, 1.65, 1.8, 2]
+
+    private var squeezeChoices: [Double] {
+        Array(Set(Self.squeezeFactors + [model.desqueeze])).sorted()
     }
 
     private var isoChoices: [Int] {

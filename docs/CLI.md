@@ -2,7 +2,7 @@
 
 ```
 r3d2dng <clip.R3D> --info [--json]
-r3d2dng <clip.R3D> [--frame LIST] [--tc TIMECODE] [-o OUTPUT] [options]
+r3d2dng <clip.R3D> [--frame LIST] [--tc TIMECODE] [-o OUTPUT] [--desqueeze F] [options]
 r3d2dng <clip.R3D> --frame N --preview FILE [--preview-res R] [options]
 ```
 
@@ -12,6 +12,7 @@ Exactly one clip is given per run. Options may come before or after it.
 - [Choosing frames](#choosing-frames)
 - [Where the files go](#where-the-files-go)
 - [Development settings](#development-settings)
+- [Anamorphic footage](#anamorphic-footage)
 - [Previews](#previews)
 - [Other options](#other-options)
 - [What is printed](#what-is-printed)
@@ -43,7 +44,8 @@ r3d2dng clip.R3D --info
   Recorded       20250614 115948
 ```
 
-Rows the clip has no value for are left out. The exact spelling of values such as aperture and
+Rows the clip has no value for are left out. A clip that records an anamorphic squeeze factor also
+gets an `Anamorphic` row. The exact spelling of values such as aperture and
 focal length is REDline's.
 
 ### `--info --json`
@@ -66,6 +68,7 @@ The same information for programs. The app uses this to open a clip.
   "iso": 6400,
   "kelvin": 3000,
   "tint": 0,
+  "pixelAspect": 1,
   "timecodes": ["00:00:19:18", "00.00.19.19", "00:00:19:19", "…"]
 }
 ```
@@ -77,6 +80,7 @@ The same information for programs. The app uses this to open a clip.
 | `width`, `height`, `frames` | integer | |
 | `fps` | number | |
 | `iso`, `kelvin`, `tint` | number | The clip's as-shot values; 0 when unknown |
+| `pixelAspect` | number | Anamorphic squeeze factor recorded in the clip; 1 for spherical footage or when unknown |
 | `timecodes` | array of strings | One per frame, in order. Empty when the clip has no per-frame table |
 
 ## Choosing frames
@@ -134,6 +138,41 @@ White balance is applied by RED's decoder before the data is stored, so `--kelvi
 change the image data. See
 [HOW_IT_WORKS.md](HOW_IT_WORKS.md#step-4-scaling-to-16-bits) for why ISO does not.
 
+## Anamorphic footage
+
+| Option | Meaning |
+| --- | --- |
+| `--desqueeze F` | Stretch the image horizontally by the lens's squeeze factor |
+| `--desqueeze-mode M` | How: `resample` (default) or `tag` |
+
+`F` is one of:
+
+- a factor from 1 to 4, with or without a trailing `x`: `2`, `1.33`, `1.8x`. The standard
+  anamorphic factors are 1.25, 1.3, 1.33, 1.5, 1.6, 1.65, 1.8 and 2;
+- `auto`, to use the pixel aspect ratio recorded in the clip (no stretch if it records none);
+- `none`, for no stretch, which is the default.
+
+The width becomes `round(width × F)`; the height does not change.
+
+| Mode | Stored image | `DefaultScale` tag |
+| --- | --- | --- |
+| `resample` | Stretched pixels, `round(width × F)` wide | 1, 1 |
+| `tag` | Pixels as shot | F, 1 |
+
+In `resample` mode every program shows the still correctly. In `tag` mode only raw converters that
+apply `DefaultScale` do; the macOS RAW engine is not one of them. The embedded preview and
+`--preview` images are stretched in both modes.
+
+```bash
+r3d2dng clip.R3D -f 120 --desqueeze 1.8
+```
+
+```
+frame 120  TC 00:00:21:18  ->  ./clip_000120.dng
+    10886 x 3402, 16-bit linear, 132.3 MB, brightest value 7.0 stops above mid grey
+    anamorphic 1.8x: desqueezed from 6048 x 3402
+```
+
 ## Previews
 
 ```bash
@@ -148,7 +187,10 @@ while you scrub. It takes exactly one frame and overwrites `FILE` without asking
 | `--preview FILE` | Write the preview here |
 | `--preview-res R` | `half`, `quarter` (default) or `eighth` of the clip's resolution |
 
-When `--iso`, `--kelvin` and `--tint` are all given, the clip's metadata is not read at all, which
+`--desqueeze` applies to previews too.
+
+When `--iso`, `--kelvin` and `--tint` are all given (and `--desqueeze` is not `auto`), the clip's
+metadata is not read at all, which
 roughly halves the time per preview (about 0.4 s instead of 0.9 s on the test machine). In that
 mode the frame number is not checked against the clip's length.
 
@@ -173,7 +215,7 @@ For each exported frame, two lines on standard output:
 
 ```
 frame 120  TC 00:00:21:18  ->  ./clip_000120.dng
-    6048 x 3402, 16-bit linear, 81.8 MB, brightest value 6.9 stops above mid grey
+    6048 x 3402, 16-bit linear, 81.9 MB, brightest value 7.0 stops above mid grey
 ```
 
 "Brightest value" is the frame's white point compared with 18% grey. It tells you how much
@@ -202,6 +244,7 @@ The temporary folder used for REDline's output is removed in every case.
 | `this clip has no per-frame timecode table; use --frame instead` | REDline returned no usable per-frame table |
 | `… already exists (use --force to overwrite)` | |
 | `-o names a single .dng file but several frames were requested; give a folder instead` | |
+| `--desqueeze takes a squeeze factor from 1 to 4 …` | The value is not a number in that range, `auto` or `none` |
 | `REDline did not produce frame N.` | REDline failed during decoding. Its last lines of output follow |
 | `decoded frame is not an uncompressed 16-bit RGB TIFF (unexpected REDline output)` | A REDline version that writes a different TIFF layout; please report it |
 | `frame is too large for a DNG file (over 4 GB)` | |
@@ -231,6 +274,12 @@ A daylight-balanced, lower-ISO development of a clip shot at 3000 K and ISO 6400
 
 ```bash
 r3d2dng clip.R3D -f 100 --kelvin 5600 --iso 800
+```
+
+A still from a 1.33× anamorphic lens:
+
+```bash
+r3d2dng clip.R3D -f 100 --desqueeze 1.33
 ```
 
 Frame count of a clip, for a script (needs `jq`):

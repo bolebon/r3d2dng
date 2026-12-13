@@ -35,7 +35,7 @@
 extern char** environ;
 namespace fs = std::filesystem;
 
-static const char* kVersion = "1.1";
+static const char* kVersion = "1.2";
 static const char* kDefaultRedline =
     "/Applications/REDCINE-X Professional/REDCINE-X PRO.app/Contents/MacOS/REDline";
 
@@ -277,6 +277,8 @@ static Clip loadClip(const std::string& redline, const std::string& path, bool p
     return c;
 }
 
+static std::string squeezeLabel(double f);
+
 static void printInfo(const Clip& c) {
     auto row = [](const char* k, const std::string& v) { if (!v.empty()) printf("  %-14s %s\n", k, v.c_str()); };
     printf("%s\n", c.path.c_str());
@@ -297,6 +299,7 @@ static void printInfo(const Clip& c) {
     row("Aperture", c.get("Aperture"));
     row("Focal length", c.get("Focal Length"));
     row("Lens", c.get("Lens Name"));
+    if (atof(c.get("Pixel Aspect Ratio").c_str()) > 1.0) row("Anamorphic", squeezeLabel(atof(c.get("Pixel Aspect Ratio").c_str())) + " squeeze");
     row("Recorded", c.get("Date") + " " + c.get("Timestamp"));
 }
 
@@ -626,6 +629,9 @@ struct Options {
     int iso = 0, kelvin = 0;
     double tint = 0;
     bool hasTint = false;
+    std::string desqueezeArg;    // as given on the command line: a factor, "auto" or "none"
+    double desqueeze = 1.0;      // horizontal stretch for anamorphic footage; 1 = none
+    bool desqueezeTagOnly = false;   // leave the pixels as shot and only record the stretch in the DNG
 };
 
 static bool isNumber(const std::string& s) {
@@ -714,6 +720,78 @@ static Image8 renderDisplay(const Image16& src, int block, const std::vector<dou
     return out;
 }
 
+// Anamorphic desqueeze of the raw data: stretch each row horizontally by `factor` with a
+// Catmull-Rom cubic. The data is scene-linear, so this interpolates light, not code values.
+static std::vector<uint16_t> stretchRawX(const std::vector<uint16_t>& src, int W, int H, double factor, int& outW) {
+    outW = (int)std::lround(W * factor);
+    std::vector<uint16_t> out((size_t)outW * H * 3);
+    struct Tap { int i[4]; float w[4]; };
+    std::vector<Tap> taps(outW);
+    for (int x = 0; x < outW; x++) {
+        double pos = (x + 0.5) / factor - 0.5;
+        int base = (int)std::floor(pos);
+        double t = pos - base, t2 = t * t, t3 = t2 * t;
+        const double w[4] = {-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2};
+        for (int k = 0; k < 4; k++) {
+            taps[x].i[k] = std::min(std::max(base - 1 + k, 0), W - 1) * 3;
+            taps[x].w[k] = (float)w[k];
+        }
+    }
+    parallelFor(H, [&](int y) {
+        const uint16_t* in = &src[(size_t)y * W * 3];
+        uint16_t* o = &out[(size_t)y * outW * 3];
+        for (int x = 0; x < outW; x++, o += 3) {
+            const Tap& tp = taps[x];
+            for (int c = 0; c < 3; c++) {
+                float v = in[tp.i[0] + c] * tp.w[0] + in[tp.i[1] + c] * tp.w[1] + in[tp.i[2] + c] * tp.w[2] + in[tp.i[3] + c] * tp.w[3];
+                o[c] = (uint16_t)std::lround(std::min(65535.0f, std::max(0.0f, v)));
+            }
+        }
+    });
+    return out;
+}
+
+// The same for display images (previews), where linear interpolation is enough.
+static Image8 stretchX(const Image8& src, double factor) {
+    if (factor <= 1.0 || src.w < 2) return src;
+    Image8 out;
+    out.w = (int)std::lround(src.w * factor);
+    out.h = src.h;
+    out.px.resize((size_t)out.w * out.h * 3);
+    std::vector<int> left(out.w);
+    std::vector<int> weight(out.w);   // weight of the right-hand neighbour, 0..256
+    for (int x = 0; x < out.w; x++) {
+        double pos = std::min(std::max((x + 0.5) / factor - 0.5, 0.0), src.w - 1.0);
+        left[x] = std::min((int)pos, src.w - 2);
+        weight[x] = (int)std::lround((pos - left[x]) * 256.0);
+    }
+    parallelFor(out.h, [&](int y) {
+        const uint8_t* in = &src.px[(size_t)y * src.w * 3];
+        uint8_t* o = &out.px[(size_t)y * out.w * 3];
+        for (int x = 0; x < out.w; x++, o += 3) {
+            const uint8_t* a = in + (size_t)left[x] * 3;
+            for (int c = 0; c < 3; c++) o[c] = (uint8_t)((a[c] * (256 - weight[x]) + a[c + 3] * weight[x] + 128) >> 8);
+        }
+    });
+    return out;
+}
+
+// "2", "2x", "1.33", "none" ... -> factor; 0 if it is not a usable squeeze factor.
+static double parseSqueeze(std::string s) {
+    for (auto& ch : s) ch = (char)tolower((unsigned char)ch);
+    if (s == "none" || s == "off") return 1.0;
+    if (!s.empty() && s.back() == 'x') s.pop_back();
+    if (!isNumber(s)) return 0;
+    double f = atof(s.c_str());
+    return f >= 1.0 && f <= 4.0 ? f : 0;
+}
+
+static std::string squeezeLabel(double f) {
+    char b[32];
+    snprintf(b, sizeof b, "%gx", f);
+    return b;
+}
+
 static std::vector<double> log3g10Table() {
     std::vector<double> lin(65536);
     for (int i = 0; i < 65536; i++) lin[i] = std::max(0.0, log3g10ToLinear(i / 65535.0));
@@ -743,7 +821,7 @@ static bool frameDateTime(const Clip& clip, int frame, std::string& dateTime, st
     return true;
 }
 
-struct ExportStats { double whiteLinear = 0; size_t bytes = 0; };
+struct ExportStats { double whiteLinear = 0; size_t bytes = 0; int width = 0, height = 0; };
 
 static ExportStats writeDng(const Clip& clip, const Options& opt, int frame, const Image16& src, const std::string& outPath) {
     const int W = src.w, H = src.h;
@@ -773,19 +851,27 @@ static ExportStats writeDng(const Clip& clip, const Options& opt, int frame, con
         for (size_t i = a; i < b; i++) raw[i] = lut[src.px[i]];
     });
 
+    // --- Anamorphic desqueeze. By default the data itself is stretched, which every program
+    //     shows correctly. In tag-only mode the data stays as shot and DefaultScale (below) asks
+    //     the raw converter to do the stretch.
+    int RW = W;                      // width of the stored raw image
+    if (opt.desqueeze > 1.0 && !opt.desqueezeTagOnly) raw = stretchRawX(raw, W, H, opt.desqueeze, RW);
+    const size_t rawSamples = (size_t)RW * H * 3;
+
     // --- Preview (8-bit sRGB) for file browsers.
-    Image8 preview = renderDisplay(src, std::max(1, (int)std::lround(std::max(W, H) / 1024.0)), lin);
+    Image8 preview = stretchX(renderDisplay(src, std::max(1, (int)std::lround(std::max(W * opt.desqueeze, (double)H) / 1024.0)), lin),
+                              opt.desqueeze);
     const int tw = preview.w, th = preview.h;
     const std::vector<uint8_t>& thumb = preview.px;
 
     // --- Raw image data: lossless-JPEG tiles, or one uncompressed strip.
     const int TILE = 512;
-    int tilesX = (W + TILE - 1) / TILE, tilesY = (H + TILE - 1) / TILE;
+    int tilesX = (RW + TILE - 1) / TILE, tilesY = (H + TILE - 1) / TILE;
     std::vector<std::vector<uint8_t>> tiles;
     if (!opt.uncompressed) {
         tiles.resize((size_t)tilesX * tilesY);
         parallelFor((int)tiles.size(), [&](int i) {
-            tiles[i] = encodeLosslessJpegTile(raw.data(), W, H, (i % tilesX) * TILE, (i / tilesX) * TILE, TILE, TILE);
+            tiles[i] = encodeLosslessJpegTile(raw.data(), RW, H, (i % tilesX) * TILE, (i / tilesX) * TILE, TILE, TILE);
         });
     }
 
@@ -812,6 +898,7 @@ static ExportStats writeDng(const Clip& clip, const Options& opt, int frame, con
     if (fm && !fm->tc.empty()) desc += ", TC " + fm->tc;
     if (iso > 0) desc += ", ISO " + std::to_string(iso);
     if (!kelvin.empty()) desc += ", WB " + kelvin + "K";
+    if (opt.desqueeze > 1.0) desc += ", anamorphic " + squeezeLabel(opt.desqueeze) + (opt.desqueezeTagOnly ? " (not desqueezed)" : " desqueezed");
 
     std::string dateTime, subSec;
     bool hasDate = frameDateTime(clip, frame, dateTime, subSec);
@@ -883,7 +970,7 @@ static ExportStats writeDng(const Clip& clip, const Options& opt, int frame, con
 
         // Raw IFD: the full-resolution linear image.
         rawIfd.longs(254, {0});
-        rawIfd.longs(256, {(uint32_t)W});
+        rawIfd.longs(256, {(uint32_t)RW});
         rawIfd.longs(257, {(uint32_t)H});
         rawIfd.shorts(258, {16, 16, 16});
         rawIfd.shorts(259, {opt.uncompressed ? 1u : 7u});      // none / lossless JPEG
@@ -893,7 +980,7 @@ static ExportStats writeDng(const Clip& clip, const Options& opt, int frame, con
         if (opt.uncompressed) {
             rawIfd.longs(273, {L.data});
             rawIfd.longs(278, {(uint32_t)H});
-            rawIfd.longs(279, {(uint32_t)(nSamples * 2)});
+            rawIfd.longs(279, {(uint32_t)(rawSamples * 2)});
         } else {
             std::vector<uint32_t> offs, counts;
             uint32_t pos = L.data;
@@ -905,10 +992,13 @@ static ExportStats writeDng(const Clip& clip, const Options& opt, int frame, con
         }
         rawIfd.longs(50714, {0, 0, 0});                        // BlackLevel
         rawIfd.longs(50717, {65535, 65535, 65535});            // WhiteLevel
-        rawIfd.rationals(50718, {1, 1}, 1);                    // DefaultScale
+        // DefaultScale (horizontal, vertical): how a raw converter should stretch the image to get
+        // square pixels. Used for tag-only desqueeze, where the data is stored as shot.
+        if (opt.desqueeze > 1.0 && opt.desqueezeTagOnly) rawIfd.rationals(50718, {opt.desqueeze, 1.0}, 10000);
+        else rawIfd.rationals(50718, {1, 1}, 1);
         rawIfd.longs(50719, {0, 0});                           // DefaultCropOrigin
-        rawIfd.longs(50720, {(uint32_t)W, (uint32_t)H});       // DefaultCropSize
-        rawIfd.longs(50829, {0, 0, (uint32_t)H, (uint32_t)W}); // ActiveArea
+        rawIfd.longs(50720, {(uint32_t)RW, (uint32_t)H});      // DefaultCropSize
+        rawIfd.longs(50829, {0, 0, (uint32_t)H, (uint32_t)RW}); // ActiveArea
     };
 
     Ifd ifd0, exif, rawIfd;
@@ -921,7 +1011,7 @@ static ExportStats writeDng(const Clip& clip, const Options& opt, int frame, con
     build(L, ifd0, exif, rawIfd);
 
     uint64_t total = L.data;
-    if (opt.uncompressed) total += nSamples * 2;
+    if (opt.uncompressed) total += rawSamples * 2;
     else for (auto& t : tiles) total += (t.size() + 1) & ~(size_t)1;
     if (total > 0xFFFFFFF0ull) die("frame is too large for a DNG file (over 4 GB)");
 
@@ -936,7 +1026,7 @@ static ExportStats writeDng(const Clip& clip, const Options& opt, int frame, con
     auto b0 = ifd0.serialize(8), b1 = exif.serialize(L.exif), b2 = rawIfd.serialize(L.raw);
     put(b0.data(), b0.size()); put(b1.data(), b1.size()); put(b2.data(), b2.size());
     put(thumb.data(), thumb.size()); pad(thumb.size());
-    if (opt.uncompressed) put(raw.data(), nSamples * 2);   // little-endian host (arm64 / x86-64)
+    if (opt.uncompressed) put(raw.data(), rawSamples * 2);   // little-endian host (arm64 / x86-64)
     else for (auto& t : tiles) { put(t.data(), t.size()); pad(t.size()); }
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(tmpPath.c_str()); die("failed while writing " + outPath + " (disk full?)"); }
@@ -947,12 +1037,14 @@ static ExportStats writeDng(const Clip& clip, const Options& opt, int frame, con
     ExportStats st;
     st.whiteLinear = white;
     st.bytes = (size_t)total;
+    st.width = RW;
+    st.height = H;
     return st;
 }
 
 // Write a display-ready 8-bit sRGB TIFF of a decoded frame (used by the app for its viewer).
-static void writePreview(const Image16& src, const std::string& outPath) {
-    Image8 img = renderDisplay(src, 1, log3g10Table());
+static void writePreview(const Image16& src, const std::string& outPath, double desqueeze) {
+    Image8 img = stretchX(renderDisplay(src, 1, log3g10Table()), desqueeze);
     Ifd ifd;
     ifd.longs(256, {(uint32_t)img.w});
     ifd.longs(257, {(uint32_t)img.h});
@@ -1008,6 +1100,7 @@ static void printInfoJson(const Clip& c) {
     printf("  \"shutter\": %s,\n", jsonString(c.get("Shutter (1/sec)").empty() ? "" : "1/" + c.get("Shutter (1/sec)")).c_str());
     printf("  \"width\": %d,\n  \"height\": %d,\n  \"frames\": %d,\n  \"fps\": %.6f,\n", c.width, c.height, c.totalFrames, c.fps);
     printf("  \"iso\": %s,\n  \"kelvin\": %s,\n  \"tint\": %s,\n", num("ISO").c_str(), num("Kelvin").c_str(), num("Tint").c_str());
+    printf("  \"pixelAspect\": %s,\n", c.get("Pixel Aspect Ratio").empty() ? "1" : num("Pixel Aspect Ratio").c_str());
     printf("  \"timecodes\": [");
     for (size_t i = 0; i < c.frames.size(); i++) printf("%s%s", i ? "," : "", jsonString(c.frames[i].tc).c_str());
     printf("]\n}\n");
@@ -1041,6 +1134,15 @@ static void usage() {
         "      --iso N          ISO; only shifts the default brightness, the stored data is the same\n"
         "      --chroma-nr      let REDline apply its chroma noise reduction (off by default so the\n"
         "                       data stays as unprocessed as possible)\n"
+        "\n"
+        "Anamorphic footage:\n"
+        "      --desqueeze F    lens squeeze factor: 1.25, 1.3, 1.33, 1.5, 1.6, 1.65, 1.8 or 2 (any value\n"
+        "                       from 1 to 4 is accepted), or auto to use the one recorded in the clip.\n"
+        "                       The image is stretched horizontally to its true proportions\n"
+        "      --desqueeze-mode M\n"
+        "                       resample (default): stretch the stored pixels, which every program\n"
+        "                       shows correctly;  tag: store the pixels as shot and only record the\n"
+        "                       stretch in the DNG (DefaultScale), for raw converters that apply it\n"
         "\n"
         "Other:\n"
         "      --info           print clip information and exit (add --json for machine-readable output)\n"
@@ -1096,6 +1198,16 @@ int main(int argc, char** argv) {
         else if (a == "--tint") { opt.tint = atof(value().c_str()); opt.hasTint = true; }
         else if (a == "--iso") opt.iso = atoi(value().c_str());
         else if (a == "--chroma-nr") opt.chromaNR = true;
+        else if (a == "--desqueeze") {
+            opt.desqueezeArg = value();
+            if (opt.desqueezeArg != "auto" && parseSqueeze(opt.desqueezeArg) == 0)
+                die("--desqueeze takes a squeeze factor from 1 to 4 (for example 1.33, 1.5, 1.8 or 2), auto or none");
+        }
+        else if (a == "--desqueeze-mode") {
+            std::string v = value();
+            if (v != "resample" && v != "tag") die("--desqueeze-mode must be resample or tag");
+            opt.desqueezeTagOnly = v == "tag";
+        }
         else if (a == "--json") opt.json = true;
         else if (a == "--preview") opt.preview = value();
         else if (a == "--preview-res") {
@@ -1127,7 +1239,8 @@ int main(int argc, char** argv) {
     // A preview with every development value given needs no metadata at all, which saves two
     // REDline launches per preview; that is what keeps scrubbing in the app responsive.
     Clip clip;
-    if (!opt.preview.empty() && opt.iso > 0 && opt.kelvin > 0 && opt.hasTint) {
+    bool autoDesqueeze = opt.desqueezeArg == "auto";
+    if (!opt.preview.empty() && opt.iso > 0 && opt.kelvin > 0 && opt.hasTint && !autoDesqueeze) {
         clip.path = opt.input;
         clip.redline = opt.redline;
         clip.totalFrames = INT_MAX;
@@ -1135,6 +1248,13 @@ int main(int argc, char** argv) {
         clip = loadClip(opt.redline, opt.input, opt.preview.empty());
     }
     if (opt.info) { if (opt.json) printInfoJson(clip); else printInfo(clip); return 0; }
+
+    if (autoDesqueeze) {
+        double par = atof(clip.get("Pixel Aspect Ratio").c_str());
+        opt.desqueeze = par >= 1.0 && par <= 4.0 ? par : 1.0;
+    } else if (!opt.desqueezeArg.empty()) {
+        opt.desqueeze = parseSqueeze(opt.desqueezeArg);
+    }
 
     std::vector<int> frames = opt.frames;
     for (auto& tc : opt.timecodes) frames.push_back(frameForTimecode(clip, tc));
@@ -1162,7 +1282,7 @@ int main(int argc, char** argv) {
         if (frames.size() != 1) die("--preview takes exactly one frame");
         makeTemp();
         Image16 img = readTiff16(decodeFrame(clip, opt, frames[0], gTempDir, opt.previewRes));
-        writePreview(img, opt.preview);
+        writePreview(img, opt.preview, opt.desqueeze);
         return 0;
     }
 
@@ -1206,7 +1326,14 @@ int main(int argc, char** argv) {
         ExportStats st = writeDng(clip, opt, frame, img, outPaths[i]);
         if (!opt.quiet)
             printf("    %d x %d, 16-bit linear, %.1f MB, brightest value %.1f stops above mid grey\n",
-                   img.w, img.h, st.bytes / 1e6, std::log2(st.whiteLinear / 0.18));
+                   st.width, st.height, st.bytes / 1e6, std::log2(st.whiteLinear / 0.18));
+        if (!opt.quiet && opt.desqueeze > 1.0) {
+            if (opt.desqueezeTagOnly)
+                printf("    anamorphic %s: stored as shot; raw converters that follow DefaultScale show it as %ld x %d\n",
+                       squeezeLabel(opt.desqueeze).c_str(), std::lround(img.w * opt.desqueeze), img.h);
+            else
+                printf("    anamorphic %s: desqueezed from %d x %d\n", squeezeLabel(opt.desqueeze).c_str(), img.w, img.h);
+        }
     }
     return 0;
 }

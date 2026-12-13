@@ -12,6 +12,7 @@ along the way. Function names refer to [`r3d2dng.cpp`](../r3d2dng.cpp).
 - [Step 5: colour](#step-5-colour)
 - [Step 6: compression](#step-6-compression)
 - [Step 7: writing the file](#step-7-writing-the-file)
+- [Anamorphic desqueeze](#anamorphic-desqueeze)
 - [Previews](#previews)
 - [Why not a Bayer DNG](#why-not-a-bayer-dng)
 
@@ -26,7 +27,8 @@ clip.R3D ─► REDline │ read TIFF ─► Log3G10 → linear ─► scale to 
 ```
 
 Everything `r3d2dng` adds on top of REDline is a reversible change of encoding. No filtering,
-sharpening, noise reduction or colour adjustment happens in this program.
+sharpening, noise reduction or colour adjustment happens in this program. The one exception is
+[anamorphic desqueeze](#anamorphic-desqueeze), which resamples the image when you ask for it.
 
 ## Why REDline
 
@@ -205,6 +207,45 @@ measure them, once with the real offsets. The file is written under a temporary 
 renamed when complete, so an interrupted export never leaves a truncated DNG behind.
 
 The complete list of tags is in [DNG_FORMAT.md](DNG_FORMAT.md).
+
+## Anamorphic desqueeze
+
+An anamorphic lens compresses the picture horizontally by its squeeze factor, so the recorded
+pixels are not square: each one covers `F` times more of the scene horizontally than vertically.
+Desqueezing stretches the image back by `F`.
+
+REDline is not asked to do this: its own fit options cover only a few factors (2, 1.3 and 1.25).
+The frame is decoded as shot, and the stretch happens in `r3d2dng`, between step 4 and step 6, in
+one of two ways.
+
+**Resample (the default).** `stretchRawX` produces a new image `round(width × F)` pixels wide.
+Each output pixel is computed from four neighbouring input pixels on the same row with a
+Catmull-Rom cubic, which is sharp without the ringing of longer filters:
+
+```
+position = (x + 0.5) / F − 0.5              (in input pixels; i = floor, t = fraction)
+
+w₋₁ = −0.5t³ + t² − 0.5t        w₀ = 1.5t³ − 2.5t² + 1
+w₁  = −1.5t³ + 2t² + 0.5t       w₂ = 0.5t³ − 0.5t²
+
+output = w₋₁·in[i−1] + w₀·in[i] + w₁·in[i+1] + w₂·in[i+2]      (clamped to 0…65535)
+```
+
+It runs on the scaled 16-bit linear data, so it interpolates amounts of light, which is the
+physically meaningful thing to average. Rows are never mixed, so vertical detail is untouched. The
+white level and `BaselineExposure` are measured before the stretch and are the same as for the
+unstretched frame.
+
+**Tag only.** The pixels are stored as shot and the DNG's `DefaultScale` tag is set to `F, 1`.
+`DefaultScale` exists in DNG for sensors with non-square pixels: it tells the raw converter to
+scale the image on output. Nothing is interpolated by this program and the file is no larger, but
+the result depends on the program reading it. The macOS RAW engine ignores the tag.
+
+Resampling is the default because a still that silently shows up squeezed in some programs is the
+worse failure.
+
+In both modes the embedded preview and `--preview` images are stretched (`stretchX`, linear
+interpolation on the 8-bit display image), so file browsers and the app show true proportions.
 
 ## Previews
 
