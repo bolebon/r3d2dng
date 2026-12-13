@@ -31,7 +31,7 @@ a properly described DNG.
 - [What has and has not been tested](#what-has-and-has-not-been-tested)
 - [Project layout](#project-layout)
 - [Further documentation](#further-documentation)
-- [Legal](#legal)
+- [License and legal](#license-and-legal)
 
 ## What you get
 
@@ -277,7 +277,7 @@ docs/                Detailed documentation (see below).
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — building, verifying, REDline behaviours worth knowing, ideas
 - [CHANGELOG.md](CHANGELOG.md) — version history
 
-## Legal
+## License and legal
 
 This project is not affiliated with or endorsed by RED Digital Cinema, Nikon or Adobe. RED, R3D,
 REDCINE-X PRO, REDline, REDWideGamutRGB and Log3G10 are trademarks of RED Digital Cinema. Nikon is
@@ -285,4 +285,5 @@ a trademark of Nikon Corporation. DNG is a trademark of Adobe. REDline is RED's 
 used under the terms that come with REDCINE-X PRO; this repository neither contains nor
 redistributes it.
 
-No license has been chosen for this code yet. Until one is added, all rights are reserved.
+The code in this repository is released under the [MIT License](LICENSE). That license covers
+this project only, not REDline or REDCINE-X PRO, which you need to obtain from RED.
