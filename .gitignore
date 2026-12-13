@@ -1,0 +1,14 @@
+# Build products
+/r3d2dng
+/R3D to DNG.app/
+*.dSYM/
+
+# Exported stills and test material
+/samples/
+*.dng
+*.dng.part
+*.R3D
+*.r3d
+
+# macOS
+.DS_Store
